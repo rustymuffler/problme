@@ -346,6 +346,24 @@
 
 ---
 
+## Decision 20: Claude Security Plugin as an Advisory PR Check
+
+**Date:** 2026-12-01
+**Status:** Proposed. Drafted in `.github/workflows/claude-security.yml`; not live until Richard completes the setup in `SECURITY_SCANNING.md` section 11 and the PR that adds it passes an independent security review and code review (the workflow is security-sensitive code, section 10).
+
+**Context:** Anthropic published the Claude Security plugin as a GitHub Action: a multi-agent scan of a pull request's changes that posts a review and suggested fixes, and can fail a required check. The pipeline's own workflows and prompts are security-sensitive (they run a model with a token on a public repository), and the independent security review for them was a manual step. The plugin's CI guide shows the action cannot use a Claude subscription token, so it needs a separate API key and billing, and on a public repository its findings can be posted publicly.
+
+**Decision:**
+1. Add the action as its own workflow, advisory first (not a required check), pinned to the v0.13.0 commit.
+2. Scan only PRs that change something besides article content. Article PRs skip the paid scan because the content lint, path guard and review agents already cover them. The skip is fail-safe: forks, empty diffs and unexpected paths scan.
+3. Use a dedicated workspace and key with a monthly spend limit. Do not reuse the content pipeline's subscription token.
+4. Do not add the scheduled whole-repository scan: its report goes to the public job summary.
+5. Promote to a required check (a twelfth) only after Richard has seen its false-positive rate on real PRs. Record the result in `SECURITY_SCANNING.md` section 11.
+
+**Consequences:** One new allowlist entry (`anthropics/claude-plugins-official@*`), a new secret and a new recurring cost. Dependabot and draft PRs pass unscanned. It does not replace Semgrep, Checkov, Trivy, Gitleaks or the Security Auditor and Code Reviewer steps.
+
+---
+
 ## Future Decision: Distribution Agent (Phase 4)
 
 **Logged:** 2026-06-22

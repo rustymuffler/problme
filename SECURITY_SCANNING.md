@@ -29,6 +29,7 @@ Each tool covers a distinct threat category. They are **not redundant** — do n
 | 7 | Checkov | IaC misconfigurations | When GitHub Actions workflows are written |
 | 8 | OpenSSF Scorecard | Supply-chain hygiene (pinning, token permissions, dangerous workflow patterns, dependency update tooling) | Weekly + on push to `main` + branch protection rule change |
 | 9 | `@stackone/defender` | Prompt injection in externally-fetched content (advisory, not a hard gate) | Before the Research Agent's findings are written to `research-brief.md` |
+| 10 | Claude Security plugin (GitHub Action) | Deep logic and integration flaws in a pull request's changes, multi-agent with suggested fixes | On every PR that changes anything besides article content (advisory, see section 11) |
 
 ---
 
@@ -281,6 +282,38 @@ The content pipeline runs a model with a subscription token on a public reposito
 | Repository settings | See DECISIONS.md Decision 18 |
 
 Open items: the injection scanner's behaviour on the Actions runner is unproven until the full test run.
+
+---
+
+### 11. Claude Security Plugin — PR Review (GitHub Action)
+
+**Status: drafted, not live (Decision 20).** It does nothing until the setup steps below are done and the PR that adds it has had an independent review.
+
+**What it is:** `.github/workflows/claude-security.yml` runs Anthropic's Claude Security plugin on pull requests. A multi-agent scan reads the PR's changes, posts one review comment (never an approval or request for changes), and a second job later posts suggested fixes you can commit. It targets what the pattern-based tools (Semgrep, Checkov) miss: logic and integration flaws, for example a workflow that hands a write token to a job that reads untrusted text. It is the automated form of layer 3 (`/security-review`), aimed at the pipeline's own security-sensitive code (section 10).
+
+**Scope:** a `scope` job skips the paid scan when a PR changes only article content (`src/content/posts/<slug>/` and `public/assets/posts/<slug>/`, content file types only). Those PRs already face the content lint, the path guard and the review agents. Anything unexpected scans: a fork, an empty diff, a script inside an article folder, a code file renamed into one. The classifier is inline in the workflow so a PR cannot change the rule that decides whether it is scanned.
+
+**One-time setup (Richard):**
+
+1. Create a **standalone workspace** in the Claude Console for this job alone, with a **monthly spend limit**, and an API key **scoped to that workspace** (an unscoped key fails with HTTP 400). Save it as the repository secret `ANTHROPIC_API_KEY`. The job cannot use a Claude subscription token, so this is a separate bill from the content pipeline's quota. Federation (no stored secret) is the guide's recommended upgrade.
+2. Add `anthropics/claude-plugins-official@*` to the Allowed Actions list (Decision 18). Its nested actions are `anthropics/claude-code-action` and `actions/upload-artifact`, both already allowed; full-SHA pinning is already required.
+3. Leave "Send write tokens to workflows from pull requests" and "Send secrets to workflows from pull requests" **off**, and keep fork PR approval at "all external contributors".
+
+**Rules that must hold** (from the plugin's CI guide):
+
+- Pinned to a full commit (v0.13.0). It runs with `sudo` and nothing warns of a newer release, so check the plugin's page when bumping and treat a bump like any dependency change.
+- No unrelated steps or jobs in this workflow. No `pull_request_target`, `uses: ./...`, `services:`, merge queue or push trigger. Every checkout sets `persist-credentials: false`.
+- Fork PRs fail the scan by default. Never set `dangerously_scan_external_branches`.
+- Do not skip the scan job for any other reason on fork branches: a skipped job counts as passing.
+
+**Known limits:**
+
+- **Public repository.** A review comment, job summary or report artifact can disclose a live vulnerability. Findings on an unmerged PR are low risk, but a finding in code already on `main` could be posted publicly. A whole-repository scheduled scan is therefore deliberately **not** included (its report goes to the public job summary and can take hours). Scan `main` locally with `/claude-security` instead.
+- **Dependabot PRs and draft PRs pass with no scan.** Review dependency bumps by hand (Trivy, rl-protect and the infra-only PR rule still apply). Draft PRs are scanned when marked ready for review.
+- **Model-set severity.** Severity and confidence are set by agents and can change between runs. A clean review is not proof of absence. It supplements the other layers, it does not replace them.
+- **Secrets in code.** Masking in comments is a model's best effort. Gitleaks remains the secrets control.
+
+**Promotion to a required check:** run it advisory first and record the false-positive rate here. Then add the `Claude Security scan` check to the `Main` ruleset (a twelfth check). The guide's cautions apply: keep `schedule:` and `workflow_dispatch:` out of this workflow, do not re-run an older run after a base-branch change, and run only one copy of the job per PR. Update Decision 18 and the "eleven checks" references (AGENTS.md, section 10, Decision 18) in the same PR.
 
 ---
 

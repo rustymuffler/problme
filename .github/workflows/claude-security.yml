@@ -1,0 +1,175 @@
+name: Claude Security plugin
+
+# Deep, multi-agent vulnerability review of a pull request's changes (Decision 20).
+# Advisory until Richard promotes it to a required check. See SECURITY_SCANNING.md section 11.
+#
+# Rules from the plugin's CI guide (anthropics/claude-plugins-official, plugins/claude-security/CI.md):
+#   - Pin the action to a full commit, never a branch: it runs with sudo. Nothing warns of a newer release.
+#   - Keep unrelated steps and jobs out of this workflow. Every checkout uses persist-credentials: false.
+#   - Never use pull_request_target, `uses: ./...` or `services:`. No merge queue, no push events.
+#   - Fork PRs fail the scan by default. Keep it that way: do not set dangerously_scan_external_branches.
+#   - It authenticates with an API key (a Claude subscription token does not work) from a dedicated
+#     workspace with a monthly spend limit. That is a separate bill from the content pipeline's quota.
+#   - This repository is public: a review comment can disclose a vulnerability. Read the notes in
+#     SECURITY_SCANNING.md section 11 before promoting the check to required.
+
+on:
+  pull_request:
+    # Scan when a pull request opens, gets commits, leaves draft or changes its base branch.
+    # Keep ready_for_review: a draft passes with no scan, so it must be scanned when marked ready.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+# Read-only by default (Decision 18); each job asks for what it needs.
+permissions:
+  contents: read
+
+concurrency:
+  group: claude-security-${{ github.event.pull_request.number || github.ref }}
+  # A description edit must not cancel a scan in progress, unless it also changed the base branch.
+  cancel-in-progress: ${{ github.event.action != 'edited' || github.event.changes.base != null }}
+
+jobs:
+  # Decides whether the pull request changes anything besides article content. Article PRs
+  # (src/content/posts/<slug>/ and public/assets/posts/<slug>/, content file types only) are already
+  # covered by the content lint, the path guard and the review agents, so they skip the paid scan.
+  #
+  # A skipped job reports as passing, which is safe for a required check here because the decision is
+  # fail-safe: anything unexpected (a fork, an empty diff, an odd path, a script in an article folder)
+  # sets code=true and the scan runs. The logic is inline on purpose: reading it from a script in the
+  # pull request's own checkout would let the pull request choose whether it gets scanned.
+  scope:
+    name: Claude Security scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.scope.outputs.code }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify the change
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          THIS_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          # A fork must reach the scan job so the plugin can refuse it. A skipped job counts as passing.
+          if [ "$HEAD_REPO" != "$THIS_REPO" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "Pull request from a fork: scan job runs (and fails by default)."
+            exit 0
+          fi
+
+          # --no-renames lists both paths of a move, so a file moved into an article folder cannot hide.
+          changed="$(git diff --name-only --no-renames "${BASE_SHA}...${HEAD_SHA}")"
+          if [ -z "$changed" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "No changed files found: scan job runs and decides."
+            exit 0
+          fi
+
+          # Article content only: one of the two article trees, a slug folder, and a content file type.
+          # Quoted names (unusual characters) and anything else do not match, so they count as code.
+          article='^(src/content/posts|public/assets/posts)/[a-z0-9]+(-[a-z0-9]+)*/[^/][^"]*\.(md|mdx|png|webp|jpg|jpeg|gif|svg)$'
+          outside="$(printf '%s\n' "$changed" | grep -v -E "$article" || true)"
+
+          if [ -n "$outside" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "Changes outside article content, the scan runs:"
+            printf '%s\n' "$outside" | head -20
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+            echo "Only article content changed: the scan is skipped."
+          fi
+
+  claude-security:
+    name: Claude Security scan
+    needs: scope
+    # Skipped runs pass. Keep the Dependabot clause: its runs get no secrets, so they cannot scan, and
+    # review those changes by hand (Trivy, rl-protect and the infra-only PR rule still apply).
+    # Do not add any other skip for fork branches: a skipped job counts as passing.
+    if: >-
+      needs.scope.outputs.code == 'true'
+      && (github.actor != 'dependabot[bot]'
+      || github.event.pull_request.head.repo.full_name != github.repository)
+    runs-on: ubuntu-24.04 # Keep this: only GitHub-hosted Linux runners work.
+    timeout-minutes: 240
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write # posts the review
+    outputs:
+      report: ${{ steps.claude-security.outputs.report }}
+    steps:
+      # Keep these checkout settings: the head commit, full history, no stored credentials.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: claude-security
+        uses: anthropics/claude-plugins-official/plugins/claude-security@d0d514288960e7a78e1a76e4a3ec694416458726  # v0.13.0
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Draft the suggested fixes in the second job, so the review posts first.
+          suggest_patches: later
+          # Which findings fail the job (a failed job blocks the merge only once it is a required check):
+          #   confident-high  CRITICAL or HIGH, of high confidence
+          #   high            any CRITICAL or HIGH (the default)
+          #   medium          any CRITICAL, HIGH or MEDIUM
+          #   any             any finding
+          #   never           no finding
+          # fail_on: high
+          #
+          # model: opus              # Default is fable (recommended). Opus or Sonnet cost less on small PRs.
+          # change_scan_effort: high # Search harder, at a higher cost.
+          # scan_drafts: "true"      # Also scan draft PRs. Article PRs open as drafts and skip anyway.
+
+      # Keep this step as it is: without it, "Re-run all jobs" posts the comments again.
+      - name: Receipt ${{ steps.claude-security.outputs.receipt }}
+        if: always()
+        run: "true"
+
+  # Suggested fixes, drafted after the first job has ended. Same checkout, same pinned action.
+  claude-security-fixes:
+    name: Claude Security fixes
+    needs: claude-security
+    if: ${{ !cancelled() && needs.claude-security.outputs.report != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: claude-security
+        uses: anthropics/claude-plugins-official/plugins/claude-security@d0d514288960e7a78e1a76e4a3ec694416458726  # v0.13.0
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          suggest_patches: later
+          # The first job's report: this job drafts and posts only the fixes.
+          report: ${{ needs.claude-security.outputs.report }}
+          # Keep any option you set in the first job (fail_on, model, ...) the same here.
+
+      - name: Receipt ${{ steps.claude-security.outputs.receipt }}
+        if: always()
+        run: "true"
