@@ -4,6 +4,7 @@ description: "Most specs tell an AI agent what to do once, then get quietly igno
 category: pm-craft
 tags: ["ai-agents", "product-management", "spec-writing", "claude-code", "agents-md"]
 date: 2026-08-01
+updatedDate: 2026-12-02
 readTime: "8 min"
 heroImage: /assets/posts/ai-agent-spec-writing/hero.png
 imageCredit: "AI-generated with Claude"
@@ -68,6 +69,10 @@ That last part is the same principle [probl.me's own multi-agent content pipelin
 Self-verification and independent review aren't competing approaches. They're two different layers. A self-check catches the agent skipping its own step. Only a separate reviewing agent catches the self-check itself being wrong, because a self-check can only find the kinds of mistakes the same model is capable of noticing in the first place.
 
 A widely-read Hacker News comment on a Claude Code thread put the same idea more bluntly: [orchestration setups aren't the point](https://news.ycombinator.com/item?id=45786738), "validation is the bottleneck." I'd narrow that slightly. Validation is one bottleneck. The other is whether the spec even wrote down what validation should check for in the first place.
+
+Developers are reporting the same shift. BairesDev's [Q3 2026 Dev Barometer](https://www.bairesdev.com/blog/skills-behind-devs-raises-vs-what-ctos-fund/) surveyed 705 developers, and 67% said they spend more time reviewing AI-generated code than a year ago. Separately, 24% said they spend a significant share of their week writing specs, requirements or prompts.
+
+Thanks to the BairesDev team for reading this article and sending the survey my way. It's a useful signal, and it points the same way as PR #92: the work is moving toward writing down what "done" means and checking it.
 
 ![Two-layer diagram: layer one shows an agent checking its own work, layer two shows a second, independent agent reviewing the first agent's output, illustrating why a self-check alone cannot replace independent review](/assets/posts/ai-agent-spec-writing/self-check-vs-review-diagram.png)
 
